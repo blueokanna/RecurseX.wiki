@@ -1,6 +1,6 @@
 # RecurseX wiki
 
-> Version: **0.2.6**. The current contracts are the conditional union bound, disabled-by-default stale service, explicit DNSSEC limitations and loopback-only listener access unless additional CIDRs are configured.
+> **0.2.7** defaults to loopback clients and disables stale service. See [deployment](Deployment.md) for configuration and [upstream validation](../docs/upstream-validation.md) for observed recovery and public-network results.
 
 
 A predictive adaptive recursive DNS resolver. The short story is in the
@@ -52,5 +52,5 @@ files.
 Normal cache answers age the authoritative TTL; explicitly enabled stale service
 uses the configured positive response TTL. Defaults bound resource use, but an
 explicit unlimited connection setting and volumetric attacks still require operator
-controls. Transport implementation is not proof of universal interoperability;
-DoQ remains experimental.
+controls. DoQ and DoH3 share an experimental QUIC client. See the
+[interoperability results](../docs/upstream-validation.md) for tested peers and limitations.

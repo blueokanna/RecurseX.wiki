@@ -1,6 +1,6 @@
 # Upstream selection cost model
 
-> Version: **0.2.6**. Authority attempts share a deadline and reserve time for alternatives. UDP timeout/truncation can retry TCP within that budget. Failed loopback forwarders cool down for five seconds when alternatives exist; network changes reset that state.
+> **0.2.7** uses one deadline for the walk, nested address discovery, retries and fallback. The [validation record](../docs/upstream-validation.md) includes packet counts for cold and cached delegations.
 
 
 Picking an authoritative server by raw RTT is wrong. A server that is fast
@@ -42,27 +42,28 @@ timeout.
 
 ## Transport setup
 
-Setup cost differs by protocol (`Udp`, `Tcp`, `Tls`/DoT, `DoH`, `DoH3`,
-`DoQ`). TCP and TLS pay a handshake; UDP pays nothing — which is one reason
-the engine prefers UDP and only falls back to TCP on truncation.
+`Proto::setup_rtts()` models cold setup as zero RTTs for UDP, one for TCP,
+DoQ and DoH3, two for DoT and DoH, and three for MASQUE including the
+HTTP/1.1 Upgrade. These are model inputs. Actual session reuse is visible
+through `Resolver::tls_pool_report`. Iterative UDP queries may retry over
+TCP on timeout or truncation when the remaining budget permits it.
 
 ## Exchange-level failure policy
 
-The cost model above ranks *paths*. It cannot help when an exchange settles on
-one forwarder and that forwarder answers with a failure: the exchange would be
-over before any other candidate is tried. `Forwarders::exchange_with` therefore
-treats a failure *reply* as a non-answer:
+Authority selection keeps the best-ranked endpoint first and gives the other
+address family the second turn when available. Each candidate gets a turn
+before a new round begins. A given question can use at most three UDP attempts
+per endpoint across restarts and EDNS retries. External nameserver addresses
+are resolved on demand, leaving an exchange for the client question.
 
-- `REFUSED`, `SERVFAIL` and any other non-`NOERROR` code mark that forwarder as
-  failed for this exchange — recorded through `record_servfail` — and the next
-  candidate is tried. One broken upstream no longer vetoes the healthy ones,
-  which is what a nameserver list with a single dead member used to cost: every
-  lookup failed even though six of the seven servers answered.
-- `NXDOMAIN` is *not* a failure. The name does not exist, and saying so is the
-  answer, so it ends the exchange immediately and no further upstream is
-  queried — that is what makes negative answers cheap.
-- When every forwarder fails, the caller gets the last failure (a refusal
-  surfaces as `ErrorKind::Refused`, anything else as `ErrorKind::Servfail`)
-  together with the endpoint that produced it. Never a bare empty answer, so
-  the layer above can report *why* a name could not be resolved instead of
-  guessing.
+`ForwarderSet::exchange_with` can try another candidate after REFUSED, SERVFAIL,
+a cyclic alias or an unsupported extended RCODE. NXDOMAIN and YXDOMAIN with a
+matching DNAME overflow proof terminate the exchange. Where alternatives exist,
+a loopback timeout or I/O error starts a five-second cooldown. A network change
+resets it. If all candidates are cooling down, the last gets one probe.
+
+`engine.failureCacheSecs` sets the initial hold for repeated failures. Exact
+questions and unresponsive zones have separate in-memory indices. A complete
+delegation whose addresses all fail to respond can suppress repeated walks
+through the parent. The parent's DS for that delegation remains reachable.
+Fresh local data takes priority. See [RFC 9520](https://www.rfc-editor.org/rfc/rfc9520).

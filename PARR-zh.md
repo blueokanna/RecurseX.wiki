@@ -1,6 +1,6 @@
 # PARR —— 预测核心
 
-> 版本: **0.2.6**. 预测用于调度，真实覆盖率尚未建立。过期服务默认 Disabled；OnRefreshFailure 要求本次上游请求已失败。
+> **0.2.7** 使用预测调度刷新，真实流量下的覆盖率尚未测量。过期服务默认 `Disabled`。`OnRefreshFailure` 在失败抑制期内也会针对每个客户端重新评估风险。
 
 
 「Predictive Adaptive Recursive Resolver」是整条反馈回路的名字：解析器**测量**查询流和上游

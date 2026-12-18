@@ -1,16 +1,15 @@
 # 测试与验证
 
-版本：**0.2.6**.
+**RecurseX 0.2.7**
 
 
 ## 命令
 
-下面就是 CI 的各个作业，按顺序。它不是一份菜单：每一行之所以存在，是因为另一个特性前沿有
-自己的代码路径，尤以三条 clippy 腿为甚——那是三个不同的程序。`.github/workflows/ci.yml` 设置了
-`RUSTFLAGS=-D warnings`，本地也要设：本地看着无害的告警，在 CI 里就是构建失败。
+在仓库根目录使用 Rust 1.78 或稳定版运行下列检查。CI 按锁文件解析依赖，将编译器和 rustdoc 警告视为错误。
+平台矩阵和网络回归的重复次数见 [CI 工作流](../.github/workflows/ci.yml)。
 
 ```sh
-# fmt：版式由 rustfmt 定，不由作者定
+export RUSTFLAGS='-D warnings' RUSTDOCFLAGS='-D warnings'
 cargo fmt --all -- --check
 
 # clippy：全特性、no_std 核心、以及不带传输的 std
@@ -23,18 +22,21 @@ cargo doc --all-features --no-deps
 cargo test --doc --all-features
 cargo test --doc --no-default-features
 
-# test：真正发出去的东西，MSRV 与 stable 都跑
+# 默认特性、全部特性及发布构建
 cargo test --all-features
 cargo test
 cargo test --release --all-features
 
-# features：每个前沿都要构建，两个核心还要**跑**自己的测试
+# 分别验证核心库、标准库及单独启用的可选特性
 cargo build --no-default-features
 cargo test --no-default-features --lib
 cargo build --no-default-features --features std
 cargo test --no-default-features --features std --lib
-for f in dot doh doh3 doq dnssec persist; do
-  cargo build --no-default-features --features "$f"
+for f in dot doh doh3 doq masque dnssec persist; do
+  cargo build --locked --no-default-features --features "$f"
+done
+for f in dot doh masque; do
+  cargo test --locked --no-default-features --features "$f" --test encrypted_upstreams
 done
 
 # release：发行用的 profile，以及声明了自己依赖的 examples
@@ -44,25 +46,17 @@ cargo build --examples --no-default-features --features std
 cargo package --allow-dirty
 ```
 
-其中两条腿值得点名记住，因为它们才是会咬人的：
-
-- `cargo test --no-default-features --lib` 是**唯一**在无 `std` 情况下编译核心自带测试模块的
-  地方。`#![no_std]` 让测试模块只剩 `core` 预导入，于是 `String`、`Vec`、`to_string`、
-  `format!`、`vec!` 都得写全名——而漏掉的测试模块在**其它每一条腿**上都编得过。修法就是这个
-  仓库里写的那个：在旁边加 `#[cfg(not(feature = "std"))] use alloc::string::ToString;`。
-- `cargo clippy --no-default-features --features std --all-targets` 是**唯一**在不带可选特性的
-  情况下编译 `tests/` 的地方，所以一个 import 了特性门控模块（`recurse_x::dnssec::rsa`、
-  `recurse_x::transports::doq`）的测试，只在这里解析失败。要门控的是**那个测试**而不是整个
-  文件：线格式解码器属于核心，它们在 CI 构建的每种配置里都必须保持覆盖。
+`no_std` 测试可以发现遗漏的 `alloc` 导入。仅启用 `std` 时，集成测试须按特性开关导入 DNSSEC 和传输模块。
+单独启用 `dot`、`doh` 和 `masque` 的构建分别验证当前可用协议的 TLS 连接池行为。
 
 ## 测试覆盖了什么
 
-0.2.6 新增 `answer_boundaries.rs` 与 DNSSEC、监听访问测试，覆盖记录归属、class、
+`answer_boundaries.rs` 与 DNSSEC、监听访问测试覆盖记录归属、class、
 委派祖先关系、别名否定回答、签名时间回绕、RDATA 排序和默认客户端范围。
 恢复测试覆盖 UDP 黑洞、TCP 重试与截断、回环避让；观测测试比对真实解析结果与缓存命中。
 
-测试使用本地固定服务，不依赖公网 DNS 成功。计数取决于 feature，命令和结果应一并记录，
-见 [本轮审计记录](../docs/audit-0.2.6.md)。本地测试不等于公网互操作、真实概率覆盖率或设备实测。
+[递归与上游验收记录](../docs/upstream-validation.md)、[解析器基准](../docs/performance.md)和[刷新实验](../docs/refresh-validation.md)列出本地测试环境、
+复现命令与实测结果。公网抽查限于一个网络，设备行为和生产流量下的模型校准需要独立测量。
 
 - **线格式编解码**（`message`、`rdata`、`name`、`qtype`、`edns`）—— 解析/序列化回环、
   名字压缩、截断、错误应答、NSEC 位图、EDNS 选项。
@@ -87,18 +81,18 @@ cargo package --allow-dirty
   最小化步骤、负 TTL 规则、请求合并（含 owner 消失却不发布的场景）、CNAME 到别名边的接线、
   AD/CD 应答标志，以及服务器面对桩上游的 UDP 与 TCP 路径。
 - **配置** —— JSON 回环、最小文档、转发器默认端口。
-- **加密传输** —— DoT/DoH/DoH3/DoQ 协议行为（帧、错误码、QUIC 包/加密/ACK 与 TLS
-  握手的单测；DoQ 的 QUIC-TLS 客户端还用本地 courierust HTTP/3 服务器做了含
-  Retry + 完整握手 + 1-RTT 的互操作验证）。手写的两个编解码器还各自带上了对抗性用例：
-  DER 的两种长度形式及其各类截断、带与不带符号字节的 RSA 公钥、一个条目长度受**列表**而非
-  报文约束的 Certificate 列表、一个给错群组或错密钥长度的 ServerHello，以及一个试图申请
-  一 TB 的流重组偏移。
+- **连接池与 MASQUE** —— `tests/encrypted_upstreams.rs` 验证连接池满载、等待期限、断线重试计量、
+  升级失败、畸形 Capsule 和 DNS 截断。回环代理使用独立 UDP 服务端检查实际收到的 DNS 报文。
+- **加密传输**覆盖分帧、错误码、QUIC 包保护、ACK 区间和 TLS 握手。`tests/quic_interop.py`
+  使用独立的 aioquic 服务端验证 DoQ 与 HTTP/3，检查 Retry、证书分片、对端身份、DNS ID、媒体类型和缓存年龄。
+  `tests/http_dns.rs` 用 courierust 服务端检查 HTTP/2 和 HTTP/3 连接复用与身份变更。
+  单测覆盖 DER 截断、RSA 符号字节、证书列表边界、无效密钥份额、乱序 CRYPTO 分片和过大的流偏移量。
 - **超时** —— `tests/iterative_path.rs` 让一次死掉的迭代在引擎的 `query_budget_ms` 处收尾，
   并断言预算已耗尽时不碰网络就停。DoQ 传输的测试给同一份契约装了秒表：200ms 的预算必须在
   一秒内失败——这个传输过去会把调用方的时间下限抬到十秒，除了秒表没有任何断言能看见它。
 - **DNSSEC** —— 一个 openssl 真实生成的 1024 位 RSA/SHA-256 向量能验过；改摘要或改签名都
   失败；DNSKEY 解析边界（零长度 → 4 字节指数）。
-- **持久化** —— 回环、stale 归位 cold、死条目丢弃、ECS 存活、篡改拒绝、原子写。
+- **持久化**覆盖 v2 迁移、v3 对 ECS 与 NXDOMAIN 的分区隔离、TTL 上限、时钟回拨、禁用缓存层和并发原子保存。
 - **服务端生命周期** —— 每个循环都能被叫停：UDP 接收循环、处理线程池、TCP accept 循环、
   每连接的读取循环、维护线程，都在测试里带看门狗启动并停止；空闲连接（或每次只滴一个字节的
   连接）会被关上，而不是永久占住一个线程。
@@ -107,17 +101,11 @@ cargo package --allow-dirty
 
 这些测试按嵌入者的方式使用 crate —— 只用公开 API，不碰内部：
 
-- `iterative_path.rs` 把迭代查询放到解剖台上：一个桩根和一个桩 `test` 区，走完委派链、
-  带 SOA 的 NXDOMAIN、一次 REFUSED、一个彻底空的 NOERROR，以及一个从不回答的黑洞。它断言
-  的都是从外面看不见的性质 —— 委派链会被走到答案、QNAME 最小化只改变查询而不改变答案、整轮
-  迭代绝不会去问与问题无关的名字、REFUSED 会被重试而不是直接返回、NXDOMAIN 会被缓存而不再
-  追问、死掉的迭代停在 `query_budget_ms`。这些测试里有**两个在第一次运行时就抓出了真 bug**：
-  空应答跳过的条件把一个合法的“无 SOA 的 NXDOMAIN”当成“没有服务器回答”丢掉了；而 UDP 读超时
-  被报成了 I/O 错误，因为 Windows 管这叫 `TimedOut` 而 Unix 叫它 `WouldBlock`。另外两个覆盖
-  随刷新模型一起加进来的机制：一份列了十二台服务器却一条 glue 都没有的转介，必须在**任何地址
-  查询之前**被拒（断言的是**查询次数**而不是错误码，因为一个只限深度的解析器会用十二次解析去
-  应答它）；以及服务器声明对整个 `/24` 有效的答案，必须被该网段内的 `/25` 客户端以**零次**新的
-  上游查询复用，而另一个 `/24`、以及压根没发 ECS 的客户端必须自己去问。
+- `recursive_resilience.rs` 统计缺失 glue、NS 循环依赖、双栈选择、长名称、EDNS 协商、单个问题失败与整区静默时的报文，验证抑制期满后重新查询。
+- `openssl_dot.py` 使用独立 TLS 1.2 服务端驱动 `forward_resolver`，检查签名协商、交换上限、握手超时、替换证书、复用与断线恢复。
+- `iterative_path.rs` 记录委派走查、故障恢复和 ECS 重试期间每一跳收到的问题。最小化探测使用 A 类型，
+  省略 ECS，探测得到的 NODATA 只影响对应名称的 A 记录。测试还覆盖源前缀精确匹配、跨类型 NXDOMAIN、
+  空应答、预算耗尽，以及包含 12 台服务器却无 glue 的转介。后一种情况下，解析器必须在发起地址查询前拒绝转介。
 - `end_to_end.rs` 从 JSON 文档搭出解析器，在 0 端口绑 UDP 与 TCP 监听，直接在网上查询两者，
   断言第二次查询由缓存回答且不产生新的上游查询；从 `persist` 快照"重启进程"（并断言重启
   不需要网络）；跑一遍配置好的转发器；最后用 `Server::shutdown`/`Resolver::shutdown` 带看门狗
@@ -188,5 +176,4 @@ Windows 可显式运行 `cargo test --all-features --test system_client_interop 
 
 `cargo run --no-default-features --features std --example quick_check` 则访问真实权威网络。
 超时、空答案或错误码必须原样报告，不能仅凭这些现象断言上游劫持。
-当前网络的纯递归失败记录不构成普遍可用性证据，DNSSEC 信任链也不能由连通测试代替。
-本地回归、独立客户端和公网实验分别覆盖不同边界，任何一项都不证明系统没有所有漏洞。
+[公网抽查记录](../docs/upstream-validation.md)列出单一网络上的应答、验证状态、连接失败与重试次数。连通测试不能证明 DNSSEC 信任链成立。

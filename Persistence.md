@@ -1,53 +1,46 @@
 # Persistence (L3 tier)
 
-> Version: **0.2.6**. Snapshots are local state, not trust anchors. Restored signatures are rechecked before use. The version 0.2.6 trust boundary does not accept local signature success as validated=true.
-
-
-A warm resolver's cache is a *prediction asset*: the stability models,
-admission scores and tier assignments accumulated over hours of live
-resolution are exactly the state a cold restart throws away. The `persist`
-feature snapshots the whole semantic cache into one binary frame with
-`rustbinary` (the only required use of that crate), writes it atomically, and
-restores it on startup.
+The `persist` feature saves the semantic cache in a single `rustbinary`
+frame. A restart retains the stability model and admission score of each
+restored entry. The loader clears validation flags and skips positive DNAME
+RRsets because the snapshot cannot re-establish a validated subtree redirect.
+DNSSEC validation still requires a complete chain and any applicable proofs.
 
 ## Format
 
-One type-tagged, self-describing frame (`cache/persist.rs`):
+`src/cache/persist.rs` writes format **v3**. The header identifies the format
+and save time. Each entry contains a canonical owner, type, class, optional
+ECS partition, tier, record data, timestamps, serve count, model state and
+score. RRsets use DNS wire format with uncompressed names.
 
-- magic + version;
-- saved-at wall clock;
-- entries — key (canonical wire name, type, class, ECS partition), tier,
-  kind, timestamps, serve counts, the **full stability model**, validation
-  flag and admission score;
-- negatives — the per-name NXDOMAIN store.
-
-RRset payloads are stored in their canonical **DNS wire form** (RFC 1035,
-uncompressed names). The cache already knows how to emit and parse those, so
-one codec serves both the network and the disk — no need to teach the binary
-codec every RDATA variant.
+Version 3 stores the original scope alongside the known ECS address bits.
+NXDOMAIN entries record the class and partition and apply across types.
+The reader accepts global v2 entries, including IN NXDOMAIN. It skips v2
+subnet entries because the saved prefix alone cannot establish which clients
+may reuse the answer. Older readers reject a v3 frame.
 
 ## Write path
 
-- `save_to` serializes with a bounded config, writes a `.tmp` file, then
-  `rename`s it over the target — an interrupted write can never leave a
-  half-written frame where the loader expects one.
-- The maintenance loop writes on the configured `save_interval_ms`
-  (default 60 s in the JSON config); `Resolver::persist_cache()` saves on
-  demand.
+`save_to` creates a unique temporary file, writes and synchronizes the frame,
+then atomically replaces the destination. Windows retries transient sharing
+failures. Unix also synchronizes the parent directory. The maintenance loop
+uses `save_interval_ms` (60 s by default in JSON). `Resolver::persist_cache()`
+requests an immediate save.
 
 ## Restore rules
 
-- Missing or unreadable file = cold start, not a startup failure.
-- Decoding is bounded (`frame_limit`), because the file is untrusted input at
-  a trust boundary.
-- Fully dead entries (beyond the stale window) are dropped.
-- Expired-but-stale-servable entries are parked in the **cold** tier, so
-  serve-stale keeps working after a restart.
-- The **remaining** TTL is recomputed from the absolute expiry — never
-  invented.
+- A missing file restores zero entries. `load_from` reports I/O and codec errors.
+- The loader bounds file size, collection lengths, nesting and decoding work.
+- Entries with future insertion times or nonpositive lifetimes are discarded.
+  The return value counts successful admissions, including entries evicted
+  later during the same load. A disabled tier cannot admit an entry.
+- Restored lifetimes respect the saved absolute expiry, the individual record
+  and signature TTLs, and the current TTL caps. Expired NXDOMAIN entries are
+  discarded. Other entries within the stale window enter the cold tier and
+  remain subject to the configured stale policy.
 
 ## Tests
 
-The suite covers: encode/decode round-trip, stale entries restoring into the
-cold tier, dead entries dropped, ECS partitions surviving, and tamper
-rejection.
+`cargo test --all-features --lib cache::persist::tests` exercises binary
+round trips, concurrent saves, expiry, admission limits, malformed records,
+exact source matching, scoped NXDOMAIN and v2 migration.

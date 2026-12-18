@@ -1,6 +1,6 @@
 # 部署与失败边界
 
-版本：**0.2.6**。
+**RecurseX 0.2.7**
 
 ## 监听与生命周期
 
@@ -35,16 +35,38 @@ EDNS 协商限制响应大小，并不限制响应与请求的放大比。
 传输恢复算法不能保证这条路径永远成功。备用转发器必须由配置明确选择；
 受隐私策略约束的路由不会悄悄访问未配置的公共 DNS。
 
-权威尝试为备用服务器保留时间。UDP 超时或截断可在原截止时间内重试 TCP，TCP 截断不作为完整答案。
-回环转发器有备用时，传输失败后避让五秒；网络代次变化清除避让状态。
-有效否定回答不会降低端点可用性。
+部署私有根时，`engine.rootServers` 接受 IP 或带端口的地址，后续权威查询使用 `engine.authPort`。
+根列表为空时使用内置根提示。地址无效或端口为零会导致配置加载失败。解析器先轮询不同权威服务器，
+为备用服务器保留时间和交换次数。UDP 超时或截断时可在原截止时间内改用 TCP，TCP 截断应答会被丢弃。
 
-DoT/DoH/DoH3/DoQ 要求配置证书信任根并验证身份。JSON 使用 `forwarderCaFile`，库调用者使用
-`EngineConfig::forwarder_roots` 或 `set_forwarder_roots(roots, true)`。
-DoT/DoQ 支持分离连接 IP 与 TLS 名称；当前 Courierust HTTP 接口不能为 DoH/DoH3 分离它们，
-因此 `host` 必须是与 `ip` 相同的 IP 字面值，证书也需匹配该 IP 身份。
-不支持的组合在配置阶段拒绝，HTTP 重定向不跟随。
-DoQ 仍属实验性传输，不宣称已完成公网互操作、拥塞控制和连接迁移验证。
+验证委派复用时，请连续查询**同一区内的不同名称**，观察 `Resolver::stats_snapshot()` 中的
+`delegation_hits` 和 `delegation_restarts`。重复查询同一名称可能直接命中应答缓存。
+如果回根比例持续升高，依次检查父区 NS、子区 glue、权威应答标志和当前出口的可达性。
+启用 DNSSEC 验证、携带 DO 或 ECS、查询 DS 或 DNSKEY 时会跳过委派复用。
+
+`engine.ednsUdpSize` 默认 1,232 字节。完整名称重试会增加名称和 ECS 披露，所以 `engine.qnameMinimizationFallback` 默认关闭。
+结合 `minimization_fallbacks`、`edns_fallbacks`、`ns_address_recoveries` 和 `failure_cache_hits` 可区分回退、地址恢复与失败抑制。`engine.failureCacheSecs` 初值为 1 秒，允许 1–300 秒。
+TLS 连接池中的 `handshake_retries` 统计兼容握手重试，`reconnects` 统计复用失败后的重连。
+
+JSON 配置通过 `forwarderCaFile` 加载 PEM 信任根，库调用者可使用 `EngineConfig::forwarder_roots`
+或 `set_forwarder_roots(roots, true)`。DoT、DoH、DoH3 和 DoQ 支持分离连接 IP 与 TLS 名称。
+DoH 和 DoH3 使用证书名称作为 HTTP authority，拒绝重定向，并扣除 HTTP `Age`。
+DoQ 与 DoH3 共用实验性的 QUIC 实现，尚缺完整拥塞控制、密钥更新和连接迁移。HTTP/3 使用静态 QPACK。
+
+DoT、DoH、MASQUE 每个传输身份最多并发四条连接，每条连接同时只处理一个请求。
+连接池等待计入总时限。复用断连时，普通未签名查询最多再消耗一次交换额度。排障时可结合上游错误和
+`Resolver::tls_pool_report(proto)` 的增量区分等待超时、建连失败和复用断连。
+有备用上游时，回环转发器发生 I/O 错误或超时会避让五秒。出口网络代次改变后，避让状态和旧连接失效。
+
+### MASQUE 代理要求
+
+`masque://192.0.2.10/192.0.2.53:53#proxy.example` 固定连接 `192.0.2.10:443`，验证 `proxy.example`，
+请求代理打开通往 `192.0.2.53:53` 的 UDP 套接字。代理须支持 HTTP/1.1 `connect-udp` 升级、RFC 9298
+标准路径模板和 RFC 9297 Capsule。仅支持 HTTP/3 或要求 WARP 认证的服务无法使用该配置。
+收到合法的 101 应答只表示隧道已建立，目标可达性需通过匹配的 DNS 应答确认。
+
+代理和目标 IP 不同时，`dns.max-upstream-exposures` 至少设为 2。隧道组只允许 MASQUE，默认组使用隧道时，
+备用组也必须使用隧道。代理可读取查询并通过明文 UDP 转发，严格隐私模式会拒绝该传输。截断应答不会触发直连。
 
 安全随机数使用 OS 播种的 ChaCha20，每产生 1 MiB 输出重新播种。
 SplitMix64 用于非安全采样与确定性测试。随机数不能代替上游来源、事务 ID 和问题一致性检查。

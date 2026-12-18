@@ -26,8 +26,11 @@ ring 0.17.14 提供密码学验签，DNS 请求继续使用 RecurseX 自己的�
 - RRset 规范化、排序去重、通配符名称重建、32 位签名时间回绕。
 - NSEC/NSEC3 的 NXDOMAIN、NODATA、closest-encloser、通配符、无 DS 证明和 opt-out。
 - CNAME 链及已认证 DNAME 推导的 CNAME；不安全链路会阻止整个答案设置 AD。
+- YXDOMAIN 需要覆盖当前名称的 DNAME，其替换结果须超过 255 字节。直接请求 RRSIG 时返回签名本身，不置 AD。过期应答始终清除 AD。
+- 不同客户端名称需要同一份 DS 或 DNSKEY 时，共享已确认的交换失败。嵌套查询用完剩余时间或工作额度不会单独触发该证据的失败缓存。解析器优先检查本地有效证据。
 - 仅完整认证成功、CD 关闭且客户端请求 AD/DO 时设置 AD。不信任上游自行给出的 AD。
   CD 请求可获取未验证数据但不能获得 AD；普通非 DO 应答不附带 DNSSEC 否定证明和签名。
+- 开启本地验证后，递归和转发的所有上游请求都携带 DO 和 CD，包括 DS、DNSKEY 查询。客户端原始 CD 位决定是否进行本地验证，应答按原值回显。客户端设置 CD 时取回的数据不写入共享应答缓存。参见 [RFC 6840 §5.9](https://www.rfc-editor.org/rfc/rfc6840#section-5.9)。
 
 ## 缓存与资源边界
 
@@ -75,7 +78,9 @@ DNSKEY/DS 子查询共享原请求的网络额度、隐私策略和截止时间�
 否定证明、通配符、别名、AD/CD、篡改、过期及预算。
 `tests/dnssec_fail_closed.rs` 覆盖缓存和转发中的无效签名拒绝。
 CI 在 Rust 1.78/stable、Linux/Windows 矩阵内运行，并单独验证 `dnssec` 特性构建。
-所有这些测试都不依赖公网 DNS。
+回环测试区分 DNSKEY 获取失败（`Indeterminate`）和可信密钥下的应答篡改（`Bogus`），两者均无法通过本地验证。
+公网探测入口 `examples/dnssec_probe.rs` 对每个名称连续查询两次，输出认证标记、缓存状态和新增交换数。
+直接递归及加密转发的成功与失败样本见[上游验收记录](../docs/upstream-validation.md)。
 
 标准和英文细节见 [DNSSEC](DNSSEC.md)，根锚信息见
 [IANA](https://www.iana.org/dnssec/files)。

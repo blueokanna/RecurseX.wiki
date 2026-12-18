@@ -1,18 +1,17 @@
 # Testing & verification
 
-Version: **0.2.6**.
+**RecurseX 0.2.7**
 
 
 ## Commands
 
-These are the CI jobs, in order. They are not a menu: each line exists because a
-different feature frontier has its own code path, and the three clippy legs in
-particular are three different programs. `.github/workflows/ci.yml` sets
-`RUSTFLAGS=-D warnings`, so export that too — a warning that is harmless locally
-is a failed build in CI.
+Run these checks from the repository root with Rust 1.78 or stable. CI uses
+the lockfile and treats compiler and rustdoc warnings as errors. See
+[the workflow](../.github/workflows/ci.yml) for the platform matrix and
+repeated network tests.
 
 ```sh
-# fmt: rustfmt is the arbiter of layout, not the author
+export RUSTFLAGS='-D warnings' RUSTDOCFLAGS='-D warnings'
 cargo fmt --all -- --check
 
 # clippy: all features, the no_std core, and std without the transports
@@ -35,8 +34,11 @@ cargo build --no-default-features
 cargo test --no-default-features --lib
 cargo build --no-default-features --features std
 cargo test --no-default-features --features std --lib
-for f in dot doh doh3 doq dnssec persist; do
-  cargo build --no-default-features --features "$f"
+for f in dot doh doh3 doq masque dnssec persist; do
+  cargo build --locked --no-default-features --features "$f"
+done
+for f in dot doh masque; do
+  cargo test --locked --no-default-features --features "$f" --test encrypted_upstreams
 done
 
 # release: the profile that ships, and the examples that declare their features
@@ -46,33 +48,24 @@ cargo build --examples --no-default-features --features std
 cargo package --allow-dirty
 ```
 
-Two of those legs are worth knowing by name, because they are the ones that bite:
-
-- `cargo test --no-default-features --lib` is the *only* place the core's own
-  test modules are compiled without `std`. `#![no_std]` leaves them with the
-  `core` prelude, so `String`, `Vec`, `to_string`, `format!` and `vec!` have to be
-  named — and a test module that forgets compiles fine under every other leg.
-  The fix is the one this repo writes: `#[cfg(not(feature = "std"))] use
-  alloc::string::ToString;` next to the other imports.
-- `cargo clippy --no-default-features --features std --all-targets` is the only
-  place `tests/` is compiled *without* the optional features, which is how a test
-  that imports a feature-gated module (`recurse_x::dnssec::rsa`,
-  `recurse_x::transports::doq`) fails to resolve only here. Gate the test, not
-  the file: the wire decoders are core, and they must stay covered in every
-  configuration CI builds.
+The `no_std` tests catch missing imports from `alloc`. The `std`-only build
+checks that integration tests gate imports of optional DNSSEC and transport
+modules. The three single-feature runs exercise the TLS pool with the exact
+protocols available in each build.
 
 ## What the tests cover
 
-The 0.2.6 audit adds `answer_boundaries.rs` and DNSSEC/listener unit regressions
-for record ownership, classes, referral ancestry, alias-negative semantics,
+`answer_boundaries.rs` and the DNSSEC and listener regressions check
+record ownership, classes, referral ancestry, alias-negative semantics,
 signature time wraparound, RDATA ordering and default client access. Recovery
 tests cover UDP blackholes, TCP retry/truncation and loopback cooldown; observations
 are checked against actual query results and cache hits.
 
-Tests use local fixtures rather than assuming public DNS is reachable. Exact counts
-depend on the feature set; record the command and result together. See the current
-[audit record](../docs/audit-0.2.6.md). Hermetic passing results do not establish
-public interoperability, real-data probability coverage or device-specific behavior.
+The [upstream validation record](../docs/upstream-validation.md),
+[resolver benchmarks](../docs/performance.md) and
+[refresh experiments](../docs/refresh-validation.md) document the local
+fixtures, commands and measured outcomes. Public samples cover a single
+network. Device behavior and calibration on production traces require separate measurements.
 
 - **Wire codec** (`message`, `rdata`, `name`, `qtype`, `edns`) — parse /
   serialize round-trips, name compression, truncation, error responses,
@@ -112,15 +105,18 @@ public interoperability, real-data probability coverage or device-specific behav
   CNAME-to-alias-edge wiring, AD/CD response flags, and the server's UDP and
   TCP paths against a stub upstream.
 - **Config** — JSON round-trip, minimal document, forwarder default ports.
-- **Encrypted transports** — DoT/DoH/DoH3/DoQ protocol behavior (framing,
-  error codes, QUIC packet/crypto/ACK and TLS handshake unit tests; the DoQ
-  QUIC-TLS client is also verified against a local courierust HTTP/3 server
-  with Retry + full handshake + 1-RTT). The hand-written codecs carry their own
-  adversarial cases: every DER length form and its truncations, an RSA public
-  key with and without its sign octet, a Certificate list whose entry lengths
-  are bounded by the *list* rather than by the message it arrived in, a
-  ServerHello that offers the wrong group or the wrong key length, and a stream
-  reassembly offset that tries to ask for a terabyte.
+- **TLS pools and MASQUE** — `tests/encrypted_upstreams.rs` exercises pool
+  saturation, deadlines, metered retries and DNS over a loopback CONNECT-UDP
+  proxy with a separate UDP server. It also checks failed Upgrade responses,
+  malformed capsules and truncated DNS replies.
+- **Encrypted transports** cover framing, error codes, QUIC packet protection,
+  ACK ranges and TLS handshakes. `tests/quic_interop.py` uses aioquic for
+  independent DoQ and HTTP/3 checks, including Retry, a split certificate
+  flight, peer identity, DNS message IDs, HTTP media type and cache age.
+  `tests/http_dns.rs` checks HTTP/2 and HTTP/3 reuse and identity changes
+  with a courierust server. Unit tests exercise truncated DER fields, RSA
+  sign octets, certificate list boundaries, invalid key shares, out-of-order
+  CRYPTO fragments and excessive stream reassembly offsets.
 - **Timeouts** — `tests/iterative_path.rs` ends a dead walk at the engine's
   `query_budget_ms`, and asserts that a walk whose budget is already spent stops
   without touching the network. The DoQ transport's test puts a clock on the
@@ -130,8 +126,8 @@ public interoperability, real-data probability coverage or device-specific behav
 - **DNSSEC** — an authentic openssl-generated 1024-bit RSA/SHA-256 vector
   verifies; tampering with the digest or the signature fails; DNSKEY parsing
   edge cases (zero-length → 4-byte exponent).
-- **Persistence** — round-trip, stale parking into cold, dead-entry drop,
-  ECS survival, tamper rejection, atomic write.
+- **Persistence** covers v2 migration, v3 ECS scope and NXDOMAIN isolation,
+  TTL caps, clock rollback, disabled tiers and concurrent atomic saves.
 - **Server lifecycle** — every loop stops on request: the UDP receivers, the
   handler pool, the TCP accept loop, the per-connection reader and the
   maintenance thread are all started and stopped inside a test with a
@@ -143,24 +139,18 @@ public interoperability, real-data probability coverage or device-specific behav
 These use the crate the way an embedder does — public API only, no access to
 internals:
 
-- `iterative_path.rs` is the iterative walk under a microscope: a stub root and
-  a stub `test` zone are walked through delegation, an NXDOMAIN with its SOA, a
-  refusal, a completely empty NOERROR, and a black hole that never answers. It
-  asserts the properties that are invisible from the outside — that a referral
-  chain is walked to the answer, that QNAME minimization changes the queries but
-  not the answer, that the walk never asks about a name unrelated to the
-  question, that a refusal is retried rather than returned, that an NXDOMAIN is
-  cached and not re-asked, and that a dead walk ends at `query_budget_ms`. Two of
-  those tests found real bugs the first time they ran: the empty-response skip
-  discarded a legal SOA-less NXDOMAIN as "no server answered", and a UDP read
-  timeout was reported as an I/O error because Windows spells it `TimedOut` where
-  Unix says `WouldBlock`. Two more cover the mechanisms added with the refresh
-  model: an unglued referral naming twelve servers must be refused **before** any
-  address lookup (the assertion is the *query count*, not the error, because a
-  depth-limited resolver answers that referral with twelve resolutions), and an
-  answer the server declared valid for a `/24` must be reused by a `/25` client
-  inside it with zero further upstream queries while a different `/24` and a
-  client with no ECS at all must go and ask.
+- `recursive_resilience.rs` counts packets for missing glue, cyclic NS sets,
+  family selection, long names, EDNS negotiation, exact failure holds and
+  unreachable delegations. The fixtures also check recovery after expiry.
+- `openssl_dot.py` drives the `forward_resolver` example against an independent
+  TLS 1.2 server. It tests signature negotiation, handshake limits, a stalled
+  retry, replacement certificates, reuse and recovery after EOF.
+- `iterative_path.rs` records the questions received during delegation,
+  recovery and ECS retries. Minimized probes use A and omit ECS. A NODATA
+  response to a probe leaves other types untouched. The suite also checks
+  exact-source matching, cross-type NXDOMAIN, budget exhaustion, empty
+  answers, and rejection of a twelve-server unglued referral before any
+  address lookup.
 - `end_to_end.rs` builds a resolver from a JSON document, binds a UDP and a
   TCP listener on port 0, queries both over the wire, asserts the second
   query is served from cache without a new upstream query, restarts a
@@ -260,7 +250,6 @@ wire interoperability, not public recursive resolution.
 
 `cargo run --no-default-features --features std --example quick_check` exercises the
 real authoritative network. Report timeouts, empty answers and response codes as
-observed; they alone do not prove interception. The current network's failed pure
-recursive probes are not evidence of universal availability. Connectivity cannot
-establish a DNSSEC chain. Hermetic tests, independent clients and live probes cover
-different boundaries, and none proves the absence of every defect.
+observed. The [recorded probes](../docs/upstream-validation.md) cover one network
+and include verification status, failed connections and selected retry counters.
+Successful address resolution alone cannot establish a DNSSEC chain.

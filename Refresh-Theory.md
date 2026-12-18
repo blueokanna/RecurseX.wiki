@@ -1,6 +1,6 @@
 # Refresh model and dependency bounds
 
-Version: **0.2.6**. This page replaces the earlier weakest-link and conjugate-posterior arguments.
+**0.2.7** uses a conditional union bound for dependencies and an approximate change model.
 
 ## What is observed
 
@@ -87,8 +87,9 @@ capacity across consequence classes; it does not turn predictions into security 
 ## Stale policy
 
 `PlannerConfig::stale_policy` defaults to `Disabled`. `OnRefreshFailure` requires an
-upstream failure for the current request before considering age, evidence, consequence,
-provenance and aggregate risk-budget gates. `ImmediateExperimental` explicitly enables
+eligible upstream failure or an active failure hold covering this question. Each
+client is evaluated for age, evidence, consequence, provenance and the current
+aggregate risk budget. `ImmediateExperimental` explicitly enables
 immediate model-based stale service. JSON spells these `disabled`,
 `on-refresh-failure` and `immediate-experimental` under the top-level `stalePolicy` key.
 
@@ -105,5 +106,5 @@ against subsequent endpoint equality. Failed refreshes are not counted as unchan
 Refresh selection biases this sample. Coverage evaluation needs independently sampled
 traces, timestamped authoritative ground truth, reversion and bursty processes,
 failure censoring and out-of-sample intervals. No such public-network coverage result
-is asserted by 0.2.6. Formula tests and hermetic regressions test implementation
+is asserted by 0.2.7. Formula tests and hermetic regressions test implementation
 consistency, not authenticity, universal availability or continuous correctness.

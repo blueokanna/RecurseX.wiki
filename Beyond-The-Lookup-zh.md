@@ -1,6 +1,6 @@
 # 越过查表
 
-> 版本: **0.2.6**. 旧版陈旧度证明与最弱依赖论证已撤回。实现提供预测和有界调度，不证明网络级真实性或永远可用。
+> **0.2.7** 使用预测调度有界的刷新工作。真实性需要独立证据，可用性取决于服务器可达性和本地数据。
 
 
 有人向本项目提出了一个方案：用**行为哈希**取代目的地址路由，用**概率叠加态**取代确定性解析，
@@ -12,7 +12,7 @@
 而错误的代价很高：真正立不住的那部分，恰恰是读者会去依赖的那部分。
 
 从这次讨论里落地的两个机制是真的、有测试、并且各自有独立文档：
-[`src/behavior.rs`](../../src/behavior.rs) 与 [`src/rendezvous.rs`](../../src/rendezvous.rs)。
+[`src/behavior.rs`](../src/behavior.rs) 与 [`src/rendezvous.rs`](../src/rendezvous.rs)。
 
 ---
 
@@ -172,4 +172,4 @@ score_i = −ln(U_i) / w_i ,    U_i 由带密钥哈希给出，均匀分布于 (
 * [缓存准入与变化率模型](Cache-Admission-zh.md) —— 行为身份在哪里计算，以及为什么 `CacheScore`
   不是安全闸门。
 * [上游选择成本模型](Upstream-Selection-zh.md) —— 亲和带所叠加其上的成本模型。
-* [论文](../../paper/RecurseX-risk-constrained-refresh.md) —— 同一套论证的可评审版本。
+* [论文](../paper/RecurseX-risk-constrained-refresh.md) 记录了早期模型的推导。

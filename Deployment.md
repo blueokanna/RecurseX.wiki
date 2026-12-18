@@ -1,6 +1,6 @@
 # Deployment and failure boundaries
 
-Version: **0.2.6**.
+**RecurseX 0.2.7**
 
 ## Listener and lifecycle
 
@@ -42,19 +42,56 @@ redirects or restricts it, transport recovery cannot make that path universally 
 Configure acceptable forwarding alternatives deliberately; a privacy-constrained
 route never silently escapes to an unconfigured public resolver.
 
-Authority attempts reserve time for alternatives. UDP timeout or truncation can retry
-TCP within the same deadline; truncated TCP is not accepted. A failed loopback
-forwarder with alternatives is avoided for five seconds; network-generation changes
-clear this cooldown. Valid negative answers do not penalize endpoint availability.
+For a private root, set `engine.rootServers` to literal addresses or socket
+addresses. `engine.authPort` controls subsequent authority queries. An empty
+root list selects built-in hints. Invalid entries and port zero fail validation.
+The resolver tries distinct authorities before repeating one, reserving time
+and exchanges for alternatives. UDP timeout or truncation can lead to TCP
+under the original deadline. Truncated TCP responses are discarded.
 
-DoT/DoH/DoH3/DoQ require configured trust roots and verified identity. JSON uses
-`forwarderCaFile`; library callers use `EngineConfig::forwarder_roots` or
-`set_forwarder_roots(roots, true)`. DoT/DoQ can separate connection IP and TLS name.
-Current Courierust HTTP APIs cannot do that for DoH/DoH3: `host` must match `ip` as an
-IP literal, with matching certificate IP identity. Unsupported combinations fail
-configuration instead of silently dialing a different address. Redirects are refused.
-DoQ remains experimental: public interoperability, congestion control and migration
-are not established deployment guarantees.
+`Resolver::stats_snapshot()` exposes `delegation_hits` and `delegation_restarts`.
+Compare the counters while querying **different names in the same zone**. A
+second lookup of the same name may hit the answer cache and never exercise the
+route. A high restart rate warrants checking the parent NS set, child glue,
+authoritative replies and reachability from the current network. DNSSEC, DO,
+ECS, DS and DNSKEY lookups bypass delegation reuse.
+
+`engine.ednsUdpSize` defaults to 1,232 bytes. `engine.qnameMinimizationFallback`
+defaults to false because a full-name retry can disclose more labels and ECS.
+Use `minimization_fallbacks`, `edns_fallbacks`, `ns_address_recoveries` and
+`failure_cache_hits` to distinguish those paths. `engine.failureCacheSecs`
+sets the first hold interval from 1 to 300 seconds. The default is one second.
+In TLS pool reports, `handshake_retries` counts fresh compatibility handshakes
+and `reconnects` counts replacement connections after reuse fails.
+
+For TLS, load a PEM bundle with `forwarderCaFile` or supply roots through
+`EngineConfig::forwarder_roots` or `set_forwarder_roots(roots, true)`. DoT,
+DoH, DoH3 and DoQ accept a TLS name independent of the connection IP. Both
+HTTP transports use that name as the authority, reject redirects and account
+for HTTP `Age`. DoQ and DoH3 share an experimental QUIC client without full
+congestion control, key updates or migration. HTTP/3 uses static QPACK.
+
+DoT, DoH and MASQUE allow four connections per transport identity. Each
+connection handles one request at a time. Pool waits consume the query
+deadline. A failed reuse can incur one additional exchange for an unsigned
+query. Track changes in `Resolver::tls_pool_report(proto)` alongside upstream
+errors. A busy pool can time out before dialing. Loopback forwarders with
+alternatives have a five-second cooldown after an I/O failure or timeout.
+A network generation change clears the cooldown and invalidates old sessions.
+
+### MASQUE proxy requirements
+
+`masque://192.0.2.10/192.0.2.53:53#proxy.example` pins the TLS proxy at
+`192.0.2.10:443` and requests a UDP socket to `192.0.2.53:53`. Use a proxy
+that accepts HTTP/1.1 Upgrade with `connect-udp`, the standard RFC 9298 URI
+template and RFC 9297 capsules. A proxy requiring HTTP/3 or WARP credentials
+cannot use this profile. A valid 101 establishes the tunnel. Only a matching
+DNS reply confirms target reachability.
+
+Allow both distinct IPs in `dns.max-upstream-exposures`. Configure only
+MASQUE entries in the group and in any fallback for a MASQUE default route.
+The proxy can read queries and sends plaintext UDP. Strict privacy rejects
+this transport. A truncated reply cannot trigger a direct connection.
 
 Security randomness uses OS-seeded ChaCha20 and rekeys after 1 MiB of output.
 SplitMix64 is for non-security sampling and deterministic tests. Upstream source,

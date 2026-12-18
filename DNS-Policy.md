@@ -1,6 +1,6 @@
 # DNS policy layer (Clash compatible)
 
-> Version: **0.2.6**. Explicit forwarder routes retain their disclosure boundary. A timeout does not authorize an unconfigured public resolver. Non-IN questions and response packets are rejected at query ingress.
+> **0.2.7** confines explicitly routed questions to their forwarding group, including on timeout. Query ingress rejects non-IN questions and response packets.
 
 
 The `dns` section brings the surfaces a Clash / mihomo user already knows into
@@ -175,21 +175,15 @@ address).
   | `udp://`, `tcp://` | UDP / TCP |
   | `tls://1.1.1.1#one.one.one.one` | DoT |
   | `https://1.1.1.1/dns-query#cloudflare-dns.com` | DoH |
-  | `h3://1.1.1.1/dns-query#cloudflare-dns.com` | DoH3 |
+  | `h3://192.0.2.53/dns-query#dns.example` | DoH3, pinned IP and verified DNS name |
+  | `masque://192.0.2.10/192.0.2.53:53#proxy.example` | MASQUE CONNECT-UDP |
   | `quic://1.1.1.1#dns.example` | DoQ |
   | `tls://[2001:db8::1]:8853#dns.example` | IPv6, bracketed |
 
-  The port may follow `:` or `@`. Unbound writes
-  `1.1.1.1@853#cloudflare-dns.com`, so a forwarder line copied from an Unbound
-  configuration keeps working.
-
-  **Current limitation**: the address must be an IP literal; `tls://dns.google`
-  is not accepted. A hostname upstream would have to be resolved before the
-  resolver exists, and using the system resolver for it would make the resolver
-  silently depend on whatever `/etc/resolv.conf` says — the one dependency it
-  must not have, since it is the thing you install *because* resolution is
-  broken. Unbound solves the same problem the same way (an address plus an
-  explicit TLS name), so this is a convention rather than a gap.
+  A port can follow `:` or `@`, as in `tls://1.1.1.1@853#cloudflare-dns.com`.
+  Literal addresses avoid a bootstrap lookup. The fragment identifies the TLS
+  peer. For MASQUE this is the proxy. The DNS target follows the slash. See
+  [proxy requirements and disclosure limits](Deployment.md#masque-proxy-requirements).
 
 ## `fallback-filter`: is the answer trustworthy
 

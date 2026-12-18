@@ -1,6 +1,6 @@
 # DNS 策略层（Clash 兼容）
 
-> 版本: **0.2.6**. 显式转发路由保留披露边界；超时不授权访问未配置的公共 DNS。查询入口拒绝非 IN 类问题和响应报文。
+> **0.2.7** 将命中显式路由的问题限制在指定转发组内，超时也遵守这一限制。查询入口拒绝非 IN 类问题和响应报文。
 
 
 `dns` 段把 Clash / mihomo 用户已经熟悉的那套东西搬进 RecurseX：
@@ -146,17 +146,14 @@
   | `udp://`、`tcp://` | UDP / TCP |
   | `tls://1.1.1.1#one.one.one.one` | DoT |
   | `https://1.1.1.1/dns-query#cloudflare-dns.com` | DoH |
-  | `h3://1.1.1.1/dns-query#cloudflare-dns.com` | DoH3 |
+  | `h3://192.0.2.53/dns-query#dns.example` | DoH3，固定连接 IP，验证证书域名 |
+  | `masque://192.0.2.10/192.0.2.53:53#proxy.example` | MASQUE CONNECT-UDP |
   | `quic://1.1.1.1#dns.example` | DoQ |
   | `tls://[2001:db8::1]:8853#dns.example` | IPv6 要方括号 |
 
-  端口前可以是 `:` 也可以是 `@`。Unbound 写 `1.1.1.1@853#cloudflare-dns.com`，
-  所以从 Unbound 配置里拄来的一行可以直接用。
-
-  **当前限制**：地址必须是 IP 字面量，不能写 `tls://dns.google`。域名上游需要先用
-  迭代引擎做一次引导解析，本段还没做；用系统解析器去猜会让解析器隐式依赖
-  `/etc/resolv.conf`——而解析器恰恰是那个「装它就是因为原来的解析坏了」的家伙。
-  Unbound 用同样办法解决同一个问题（地址 + 显式 TLS 名），所以这是业界惯例。
+  端口分隔符可以用 `:` 或 `@`，例如 `tls://1.1.1.1@853#cloudflare-dns.com`。
+  连接地址使用 IP 字面量，避免依赖系统解析器引导。MASQUE 的 `#` 后填写代理证书名称，
+  斜杠后填写目标 DNS 地址。详见[代理要求与披露额度](Deployment-zh.md#masque-代理要求)。
 
 ## `fallback-filter`：应答可信度
 

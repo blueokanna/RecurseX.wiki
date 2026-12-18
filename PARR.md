@@ -1,6 +1,6 @@
 # PARR — the prediction core
 
-> Version: **0.2.6**. Predictions schedule work; their real-data coverage is unestablished. Stale defaults to Disabled. OnRefreshFailure requires a failed upstream attempt for this request.
+> **0.2.7** uses predictions to schedule refreshes. Coverage on real traffic remains unmeasured. Stale service defaults to `Disabled`. `OnRefreshFailure` also recognizes a live upstream failure hold and rechecks risk for each client.
 
 
 "Predictive Adaptive Recursive Resolver" is the name for the whole feedback

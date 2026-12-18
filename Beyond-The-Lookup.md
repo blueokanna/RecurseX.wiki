@@ -1,6 +1,6 @@
 # Beyond the lookup
 
-> Version: **0.2.6**. The old staleness-proof and weakest-link claims are withdrawn. The implemented model supplies predictions and bounded scheduling, not network-level authenticity or availability proofs.
+> **0.2.7** uses predictions for bounded scheduling. Authenticity requires separate evidence, and availability depends on reachable servers and usable local data.
 
 
 A proposal was put to this project: replace destination-addressed routing with a
@@ -17,8 +17,8 @@ not ambitious, it is wrong, and the wrongness is expensive: the parts that
 cannot work are exactly the parts a reader would rely on.
 
 The two mechanisms that came out of this are real, tested, and documented on
-their own terms: [`src/behavior.rs`](../../src/behavior.rs) and
-[`src/rendezvous.rs`](../../src/rendezvous.rs).
+their own terms in [`src/behavior.rs`](../src/behavior.rs) and
+[`src/rendezvous.rs`](../src/rendezvous.rs).
 
 ---
 
@@ -252,5 +252,4 @@ no configuration can move is unreachable code with extra steps.
   behavioural identity is computed and why `CacheScore` is not a safety gate.
 * [Upstream selection cost model](Upstream-Selection.md) — the cost model the
   affinity band is layered on top of.
-* [The paper](../../paper/RecurseX-risk-constrained-refresh.md) — the same
-  argument in reviewable form.
+* [The paper](../paper/RecurseX-risk-constrained-refresh.md) describes the earlier model.

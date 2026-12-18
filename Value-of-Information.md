@@ -1,6 +1,6 @@
 # Value of information — where the refresh budget goes
 
-> Version: **0.2.6**. This is a model-based ranking objective, not a calibrated real-world safety guarantee. Refreshing a non-minimal dependency can increase the union lower bound.
+> **0.2.7** uses model estimates to rank refresh work. Refreshing any dependency can improve the union lower bound. Calibration on real traffic remains open.
 
 
 The refresh path has two halves, and until this module existed only one of them

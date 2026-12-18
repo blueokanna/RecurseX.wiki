@@ -1,6 +1,6 @@
 # Cache admission and the change-rate model
 
-> Version: **0.2.6**. Record identity is enforced before cache construction; exact canonical equality replaces hash-only equality. See the corrected refresh theory for statistical assumptions.
+> **0.2.7** checks owner, type and class before constructing an RRset and compares canonical records for equality. Failure holds are kept separately from negative DNS answers.
 
 
 The cache is *semantic*: keys are `(name, type, class, ECS partition)`, not
@@ -26,7 +26,10 @@ alias owner NXDOMAIN.
 
 ## CacheScore admission
 
-Every entry gets a score on insert and on lookup:
+Writes use the estimator's inputs. Fresh hits use default popularity and cost
+with a locality age of zero. Consecutive hits reuse that score until a write,
+model update, explicit rescore or tier change. Each hit updates the serve count
+and time. Expiry, generation and the next maintenance check remain fixed.
 
 ```
 CacheScore = α·popularity + β·locality + γ·durability + δ·ttl + ε·cost − ζ·memory
@@ -43,10 +46,9 @@ Each term is normalized to `[0,1]`:
   resolve data is worth more);
 - `memory` — estimated footprint relative to a reference (subtracted).
 
-**This score is a value ranking, not a safety gate.** Nothing is served or
-refused because of it. An entry that scores badly is evicted first; an entry
-that scores well is prefetched first. Whether a *stale* answer may go out is
-decided by the risk model and nothing else.
+The score determines admission and eviction. Refresh scheduling considers
+demand, dependencies and work limits. Serving a stale answer requires explicit
+policy, evidence and a separate risk budget.
 
 Admission thresholds: below `min_admit_score` the entry is not cached at all;
 `hot_admit_score` promotes to the hot tier, `warm_admit_score` to warm. The
@@ -71,55 +73,46 @@ is what the score says is worth keeping.
 
 ## Serve-stale and prefetch
 
-An expired entry stays *eligible* to be served for `stale_window_secs` (default
-one day, per RFC 8767's guidance) with a short client-facing TTL
-(`stale_serve_ttl`, default 30 s), while a background refresh is queued.
-Eligibility is not permission: the planner decides whether stale data may
-actually go out, from the risk bound of the answer's provenance and the
-consequence class of the record in its role. A delegation record is not an
-address record and does not get the same staleness horizon. See
-[Refresh-Theory](Refresh-Theory.md#4-value-and-risk-are-different-questions).
+Serve-stale is disabled by default. `stale_window_secs` controls retention
+after expiry (one day by default). When stale service is enabled, the planner
+checks age, evidence, dependencies and the risk budget before responding.
+The resolver queues a refresh and caps the stale response TTL at
+`stale_serve_ttl` (30 s by default). See [stale policy](Refresh-Theory.md#stale-policy).
 
 ## NXDOMAIN store
 
-NXDOMAIN is stored per name (not per type), because it applies to every type
-below the name. NODATA (NOERROR, empty) is stored per `(name, type)` key.
-Negative TTLs follow RFC 2308: `min(SOA TTL, SOA MINIMUM)`, capped at
-`negative_ttl_cap` (default 300 s).
+One NXDOMAIN covers every type at the same name, class and ECS partition.
+All partitions share `nx_capacity`. NODATA also keys on the requested type.
+After a CNAME chain the denial applies to the final target. Its lifetime is
+the smaller of SOA TTL and MINIMUM, subject to `negative_ttl_cap` (default
+300 s). A new NXDOMAIN removes older RRsets at that owner in that partition,
+so an expired denial cannot expose obsolete data. Zero-lifetime records are
+usable only by the transaction that received them.
 
 ## ECS
 
-ECS and non-ECS answers never mix (RFC 7871 §7.2). The lookup walks *upward*
-from the requester's own partition to broader and broader scopes, and finally to
-the global partition:
+Standard forwarding and local iteration can relay a client-supplied subnet.
+The resolver never derives one from the socket address. Strict forwarding and
+MASQUE remove ECS before sending. A client that sent ECS receives its original
+network and the effective response scope. A missing upstream option implies
+scope zero. An unsolicited, duplicate or mismatched upstream ECS invalidates
+the reply.
 
-```
-P, P-1, …, 1, global
-```
+Lookup starts at the supplied prefix and works toward the global partition.
+Each step checks NXDOMAIN, the requested type and an applicable CNAME before
+trying a broader prefix. A global address therefore cannot mask a scoped
+alias. The most restrictive scope along the chain governs the assembled
+answer. A client without ECS reads only global data.
 
-where `P` is the requester's prefix length. First hit wins. A broader answer may
-serve a more specific client — it was computed for a superset of the query's
-network — but a narrower one may not, so the walk only ever goes one way.
+| Source | Upstream scope | Eligible requests |
+| --- | --- | --- |
+| `/25` | `/24` | Matching `/24` and more specific networks |
+| `/16` | `/24` | The original `/16` only, as eight address bits are unknown |
+| `/25` | `/0` or omitted | All clients |
 
-Three things make that walk well-defined:
-
-- **The address is truncated, not merely labelled.** `truncate_to(addr, bits)`
-  masks the address *and* normalises the octet count to `ceil(bits / 8)`, so
-  `10.0.0.0/24` and `10.0.0.0/25` cannot collide as two strings that differ only
-  in length.
-- **The response decides the partition.** A reply's declared `SCOPE
-  PREFIX-LENGTH` (RFC 7871 §6) is folded in with the requester's own prefix:
-  `effective = min(declared, prefix)`. A server that declares a wider scope than
-  we asked about does not get to widen our key, and a server that declares `/0` —
-  or answers a scoped query with no ECS at all, which §7.2.2 tells us to read as
-  global — lands the entry in the global partition.
-- **Negatives are partitioned too.** A scoped NXDOMAIN or NODATA is filed under
-  the scoped key. Only a global partition writes the shared negative store, so a
-  `/24`-scoped "does not exist" cannot answer for the whole Internet.
-
-Referral NS and glue records are deliberately *not* partitioned: they are
-delegation data about the zone, not an answer about the querier's subnet.
-
-**This implementation never sends ECS.** It handles the scope of answers it
-receives. Generating our own ECS would require a client-subnet agreement with
-each upstream plus its own privacy analysis, and neither is in scope here.
+The key holds `min(source, scope)` address bits. The entry retains the
+original scope for exact matching, including after a restart. See
+[RFC 7871 §7.3.1](https://www.rfc-editor.org/rfc/rfc7871#section-7.3.1).
+RecurseX isolates scoped denials as well. [Section 7.4](https://www.rfc-editor.org/rfc/rfc7871#section-7.4)
+describes differences between resolvers on negative answers. Referral NS
+and glue guide the current walk. ECS queries bypass delegation reuse.

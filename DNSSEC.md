@@ -34,9 +34,15 @@ nor the legacy `dnssec_anchored` flag can elevate trust.
   proofs, including NSEC3 opt-out. An SOA alone cannot authenticate denial.
 - CNAME chains and DNAME-authenticated synthesized CNAMEs. An insecure link
   prevents AD on the combined answer.
-- AD requires complete authentication, CD clear, and a client AD or DO request.
+- YXDOMAIN requires a covering DNAME that overflows the 255-octet name limit.
+  A direct RRSIG question returns the signature itself with AD clear.
+- AD requires fresh, complete authentication, CD clear, and a client AD or DO request.
   CD permits unchecked data but never AD. Upstream AD is not trusted.
   Ordinary non-DO responses omit DNSSEC denial records and signatures.
+- With local validation enabled, iterative and forwarded requests carry both
+  DO and CD, including requests for DS and DNSKEY. The original client CD bit
+  controls the local check and the response. A CD=1 client cannot populate
+  the shared answer cache with unchecked data. See [RFC 6840 §5.9](https://www.rfc-editor.org/rfc/rfc6840#section-5.9).
 
 ## Evidence and limits
 
@@ -44,6 +50,10 @@ DNSKEY/DS fetches share the client's routing, privacy, wire-work budget and
 deadline. They bypass client in-flight coalescing to avoid self-waits. NS address
 lookups needed to reach evidence are routing hints: they do not recursively
 validate or populate the client answer cache during validation.
+
+The resolver suppresses repeated failed DS and DNSKEY exchanges across client
+names. Exhausting a nested query's remaining deadline or work allowance cannot
+establish an outage for that key. Locally available evidence is checked first.
 
 A private 256-entry cache retains complete, fresh response/proof evidence.
 Material is admitted after authentication. Reuse rechecks signatures and the
@@ -94,7 +104,12 @@ rollover, SHA-384 DS, all five algorithms, proof/cache reuse, negative and
 wildcard proofs, aliases, CD/AD, tampering, expiration and work limits.
 `tests/dnssec_fail_closed.rs` covers invalid signatures in caches and forwarded
 answers. CI runs Rust 1.78/stable on Linux/Windows and a `dnssec`-only build.
-These tests do not depend on public DNS.
+The loopback tests distinguish an unavailable DNSKEY (`Indeterminate`) from
+a modified answer signed by a known key (`Bogus`). Both fail local validation.
+For live checks, `examples/dnssec_probe.rs` prints the local authentication
+flag, cache status and exchange count for each of two queries. The
+[probe log](../docs/upstream-validation.md) includes successes and failures
+on direct recursion and encrypted routes.
 
 References: [RFC 4034](https://www.rfc-editor.org/rfc/rfc4034),
 [RFC 4035](https://www.rfc-editor.org/rfc/rfc4035),

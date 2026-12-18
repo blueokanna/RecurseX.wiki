@@ -1,6 +1,6 @@
 # Architecture
 
-> Version: **0.2.6**. The listener enforces a client ACL before queuing work. Local signature checks do not authenticate cache entries. Forwarded cache admission follows the question’s alias chain.
+> **0.2.7** checks client access before queueing. Answer data, delegation routes, validation evidence and failure holds use separate stores with independent lifetimes.
 
 
 RecurseX is a pipeline, not a blob. Each layer owns one job and talks to the
@@ -13,24 +13,21 @@ networked parts are isolated behind the `std` feature.
 | **2** | **Query Processing**<br>查询处理 | `query.rs`<br>`policy.rs` | 规范化（Normalize）<br>请求去重（Dedup）<br>请求合并（Coalesce）<br>0x20 编码<br>速率限制（Rate Limit） |
 | **3** | **Multi-tier Cache**<br>多级缓存 | `cache/`<br>`hazard.rs`<br>`risk.rs`<br>`voi.rs`<br>`provenance.rs`<br>`stability.rs`<br>`cache/score.rs`<br>`cache/persist.rs` | Hot / Warm / Cold + NXDOMAIN<br>ECS 分区<br>变化率后验（`HazardModel`）<br>风险预算与后果分级<br>信息价值调度<br>答案依赖 DAG<br>评分准入（Score Admission）<br>过期缓存服务（Serve-stale）<br>预取（Prefetch）<br>L3 持久化 |
 | **4** | **Resolution Engine**<br>解析引擎 | `resolver.rs`<br>`engine.rs`<br>`budget.rs`<br>`dnssec/` | Root → TLD → Authoritative<br>CNAME / DNAME<br>Referral 处理<br>每次解析工作信封（NXNS 门）<br>DNSSEC 验证 |
-| **5** | **Upstream Transport**<br>上游传输 | `transport.rs`<br>`transports/`<br>`forward.rs` | `DnsTransport` Trait<br>UDP / TCP / DoT / DoH / DoH3 / DoQ<br>Forwarder 集合 |
+| **5** | **Upstream Transport**<br>上游传输 | `transport.rs`<br>`transports/`<br>`forward.rs` | `DnsTransport` trait<br>UDP / TCP / DoT / DoH / DoH3 / DoQ / MASQUE<br>`ForwarderSet` |
 | **6** | **Security / Policy**<br>安全与策略 | `policy.rs`<br>`query.rs`<br>`dnssec/` | 速率限制<br>内容过滤<br>防欺骗检查（Anti-spoofing）<br>DNSSEC 判定（Verdicts） |
 
 ## Data flow for one recursive query
 
 1. **Client layer** receives a wire message (UDP datagram or TCP stream).
    It is parsed by the wire codec in `message.rs` / `rdata.rs` / `name.rs`.
-2. **Query processing** normalizes the qname (lowercase, trailing dot),
-   deduplicates concurrent identical queries (a coalescer with a condvar
-   wait), applies the client rate limit, and builds a `QueryKey` (name, type,
-   class, ECS partition, DNSSEC flags).
-3. **Cache** is consulted first, walking ECS partitions upward from the
-   requester's own to the global one. A fresh hit returns immediately with the
-   remaining TTL. An expired-but-within-window entry is put to the *risk* model
-   — which asks how likely the data still is to be correct, how bad it would be
-   if it were not, and how well its authenticity was established — and only
-   then served stale (RFC 8767) with a refresh kicked off. A miss, or a refusal,
-   proceeds to the engine.
+2. **Query processing** applies the client rate limit and builds a `QueryKey`
+   from the canonical name, type, class, ECS partition and DNSSEC flags. Policy,
+   hosts and Fake-IP decisions precede the answer cache.
+3. **Cache** can answer a fresh exact match before reserving an in-flight slot
+   when validation is disabled and DO is clear. Other requests for the same key
+   share an owner. The owner checks the cache again, walking aliases and broader
+   ECS scopes. Waiters retain their own deadlines. Serving stale data is disabled
+   by default and each client must independently qualify when enabled.
 4. **Resolution engine** walks the tree. It queries the root hints, follows
    referrals one zone at a time under a per-resolution work budget (which
    refuses a referral advertising more servers than we are willing to look up
@@ -44,9 +41,8 @@ networked parts are isolated behind the `std` feature.
    response-matching at the engine (ID + question echo), bailiwick rules at
    cache time, DNSSEC verdicts at the end.
 
-Every layer that touches time does so through the `Clock` trait (`time.rs`),
-so the whole pipeline can be driven by a manual clock in tests and
-simulations.
+The cache and estimator use `Clock` (`time.rs`). Network deadlines, failure
+holds and delegation lifetimes use monotonic `Instant` values.
 
 ## Where the no_std boundary is
 
